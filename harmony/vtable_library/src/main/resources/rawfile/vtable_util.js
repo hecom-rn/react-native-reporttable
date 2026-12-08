@@ -2163,16 +2163,21 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
         }
         // 首次显示前测量文字块高度（line-height 与 VTable 原生行高一致，
         // 见 _stickyReadCellStyle）。
-        // xScrollable 时格宽可能被视口裁剪，交集宽变化须重测（换行数会变）。
         var visXLeft = Math.max(cellLeftView, 0);
         var visXRight = Math.min(cellLeftView + cellW, viewW);
         var visXW = visXRight - visXLeft;
-        if (!els.textH || els.measuredW == null || Math.abs(els.measuredW - visXW) > 0.5) {
+        // xScrollable（可横向滚动）时文字按格子自身宽度排版并随 scrollLeft
+        // 平移（对齐 iOS/Android：原生文字按列宽换行后跟格滚动，滑动过程中
+        // 不重新排版）。此前按「格与视口的横向交集宽」测量排版：横向滑动中
+        // 交集每帧变窄，触发逐帧重测——维度长文字被排成竖排断行，且 overlay
+        // 文字钉在视口左缘与相邻列内容重叠（缺陷 71325712）。
+        var layoutW = _stickyState.xScrollable ? cand.cellWidth : visXW;
+        if (!els.textH || els.measuredW == null || Math.abs(els.measuredW - layoutW) > 0.5) {
             var te = els.text;
             te.style.display = 'block';
             te.style.top = '-9999px';
-            te.style.left = visXLeft + 'px';
-            te.style.width = visXW + 'px';
+            te.style.left = cellLeftView + 'px';
+            te.style.width = layoutW + 'px';
             // 有 icon 时文字让出左侧 icon 位（对齐原生 iconTextMaxW = maxLineWidth - iW - iPad），
             // 换行数/块高测量才会与最终布局一致。
             te.style.padding = (cand.icon && st.textAlign === 'left')
@@ -2186,7 +2191,7 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
             te.style.textAlign = st.textAlign;
             te.textContent = cand.text;
             els.textH = te.offsetHeight;
-            els.measuredW = visXW;
+            els.measuredW = layoutW;
             te.style.display = 'none';
         }
         // 用户期望（对齐 iOS/Android 视觉）：维度文字始终垂直居中于
@@ -2245,8 +2250,8 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
             els.cover.style.display = 'none';
         }
         els.text.style.display = 'block';
-        els.text.style.left = visXLeft + 'px';
-        els.text.style.width = visXW + 'px';
+        els.text.style.left = cellLeftView + 'px';
+        els.text.style.width = layoutW + 'px';
         // 文字中心对齐交集中心；交集高度不足（格只剩一小条可见）时整体
         // clamp 进 body 视口，溢出部分由 overlay 的 overflow:hidden 裁掉。
         var textTop = centerY - els.textH / 2;
@@ -2276,7 +2281,7 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
                 }
                 if (els.iconSrc) {
                     els.icon.style.display = 'block';
-                    els.icon.style.left = (visXLeft + st.padH) + 'px';
+                    els.icon.style.left = (cellLeftView + st.padH) + 'px';
                     els.icon.style.top = (textTop + (els.textH - _icH) / 2) + 'px';
                     els.icon.style.width = _icW + 'px';
                     els.icon.style.height = _icH + 'px';
