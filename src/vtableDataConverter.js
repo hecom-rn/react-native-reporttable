@@ -604,7 +604,8 @@ export function convertDataSourceToVTable(dataSource, options = {}) {
     // text, so we set minWidth here to guarantee icon space and bump maxWidth if needed.
     for (let c = 0; c < colCount; c++) {
         let hasProgressStyle = false;
-        let maxNeededW = columns[c].maxWidth || maxWidth;
+        const colWidthCap = columns[c].maxWidth || maxWidth;
+        let maxNeededW = colWidthCap;
         let iconNeededW = 0;
         for (let r = headerRowCount; r < dataSource.length; r++) {
             const cell = dataSource[r]?.[c];
@@ -624,7 +625,17 @@ export function convertDataSourceToVTable(dataSource, options = {}) {
                 const iW = cell.icon ? (cell.icon.width ?? 16) : 0;
                 const iPad = cell.icon ? (cell.icon.paddingHorizontal ?? 4) : 0;
                 // Estimated text width (CJK ~1em per glyph) + icon space + padding.
-                const needed = estimateTextWidth(cTitle, cFontSize) + iW + iPad + cPadL + cPadR + 8; // +8px tolerance
+                // The text contribution is clamped to the column's maxWidth:
+                // overlong dimension values must wrap within the column width
+                // (aligned with Android/iOS, where the native table clamps the
+                // column at maxWidth and wraps), instead of inflating the
+                // column to the single-line text width and staying on one line
+                // (缺陷 71325727:【鸿蒙】【报表】维度较长,应该换行显示).
+                // Icon + padding space is still reserved in full so icons stay
+                // visible; short-text cells (textW < maxWidth) keep the exact
+                // same width behaviour as before.
+                const textW = Math.min(estimateTextWidth(cTitle, cFontSize), colWidthCap);
+                const needed = textW + iW + iPad + cPadL + cPadR + 8; // +8px tolerance
                 if (needed > maxNeededW) maxNeededW = needed;
                 if (needed > iconNeededW) iconNeededW = needed;
             }
