@@ -2127,6 +2127,17 @@ function _stickyRebuild(options) {
         ' body={fs:' + (_sbBody.fontSize != null ? _sbBody.fontSize : '-') + ',lh:' + (_sbBody.lineHeight != null ? _sbBody.lineHeight : '-') + ',bg:' + (_sbBody.bgColor != null ? _sbBody.bgColor : '-') + '}' +
         ' rowHeader={fs:' + (_sbRH.fontSize != null ? _sbRH.fontSize : '-') + ',lh:' + (_sbRH.lineHeight != null ? _sbRH.lineHeight : '-') + ',bg:' + (_sbRH.bgColor != null ? _sbRH.bgColor : '-') + '}' +
         ' st={fs:' + candidates[0].style.fontSize + ',lh:' + candidates[0].style.lineHeight + ',bg:' + candidates[0].style.bgColor + '}');
+    // 缺陷 71218366 诊断：打印候选 range 与行高快照——若相邻合并格 range 重叠
+    // （converter 生成错乱），canvas 与 overlay 会把两格文字画进同一区域。
+    var _mm = [];
+    for (var _mi = 0; _mi < candidates.length && _mi < 12; _mi++) {
+        _mm.push('r' + candidates[_mi].sr + '-' + candidates[_mi].er +
+            ' top=' + Math.round(candidates[_mi].cellTopInContent) +
+            ' h=' + Math.round(candidates[_mi].cellHeight) +
+            ' "' + String(candidates[_mi].text).slice(0, 6) + '"');
+    }
+    console.log('[STICKY] merge ranges: ' + _mm.join(' | ') + ' rowHeights[0..9]=' +
+        JSON.stringify((options.rowHeights || []).slice(0, 10)));
     _stickyState.running = true;
     _stickyState.rafId = requestAnimationFrame(_stickyLoop);
 }
@@ -2223,29 +2234,14 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
         var visTop = Math.max(cellTopView, viewTop);
         var visBottom = Math.min(cellBottomView, viewBottom);
         var centerY = (visTop + visBottom) / 2;
-        // 原文字位置（整格垂直居中）。
-        var origCenterY = (cellTopView + cellBottomView) / 2;
-        // 原生文字块与 body 视口的可见高度。交给原生渲染的判据是"原生文字
-        // 自身大部分在视口内且位置已接近期望位置"——格部分滚出时原生块
-        // （在整格中心）可能已整体滚出视口（尤其高于一屏的合并大格），
-        // 此时 handoff 会丢文字（既不在原生位置可见、overlay 又被隐藏）。
-        // 交集高度不足也不再 handoff，统一走 overlay 并把文字 clamp 进
-        // 视口（溢出部分被 overlay 的 overflow:hidden 裁掉，不丢字）。
-        var origTop = origCenterY - els.textH / 2;
-        var origBottom = origCenterY + els.textH / 2;
-        var origVisible = Math.min(origBottom, viewBottom) - Math.max(origTop, viewTop);
-        if (origVisible > els.textH * 0.6 &&
-            Math.abs(origCenterY - centerY) < els.textH / 2 + 4) {
-            // 原生文字大部分可见且已在期望位置附近 → 交给 VTable 原生渲染。
-            els.cover.style.display = 'none';
-            els.text.style.display = 'none';
-            if (els.icon) els.icon.style.display = 'none';
-            if (els.shown !== 0) {
-                els.shown = 0;
-                console.log('[STICKY] handoff "' + String(cand.text).slice(0, 8) + '" st=' + Math.round(scrollTop) + ' textH=' + els.textH + ' gap=' + Math.round(Math.abs(origCenterY - centerY)) + ' origVis=' + Math.round(origVisible));
-            }
-            continue;
-        }
+        // 缺陷 71218366：移除 handoff（原生渲染接管）分支。其隐含前提
+        // 「VTable 原生 merge 绘制位置正确」被实测证伪——新模板（冒烟30_copy）
+        // L2-7 的相邻维度合并格，canvas 会把下一个合并格文字画进上一个格的
+        // 交集区域（偏移 ≈ 一个格高；merge 数据、行高快照与 API 几何均验证
+        // 正确，见 [STICKY] merge ranges 日志）。handoff 隐藏 cover 后错位
+        // 文字裸露，与上一格文字叠成两份。sticky overlay 的 cover 按正确几何
+        // 盖交集（连错位内容一起盖住）、text 按正确几何重绘，是唯一可靠路径，
+        // sticky 候选一律走 overlay 接管，不再交还原生。
         // 遮盖整个"合并格与 body 视口的可见交集"：x 方向按交集裁剪后外扩
         // 2px（xScrollable 时格可能被横向滚出部分，斜体/粗体字形边缘可能
         // 超出行框），外扩后 clamp 到 [0, viewW] 防越出 overlay；y 方向不按
