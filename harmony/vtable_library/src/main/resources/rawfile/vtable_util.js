@@ -1851,6 +1851,22 @@ var _STICKY_EDGE = 4;
  * (RN side keeps them identical so frozen columns don't change appearance)
  * overridden by the anchor cell's customCellStyleArrangement entry.
  */
+// cover 依靠不透明底色遮盖原生文字。主题/自定义样式里显式给透明背景
+// （'transparent'/'none'/alpha=0）时是真值，绕过了「|| '#ffffff'」兜底，
+// cover 变成全透明：原生文字露出来与 overlay 重绘文字叠成两份（缺陷
+// 71218366，新模板冒烟企业 L2-7 滑动后项目名称叠影）。这里统一判透。
+function _stickyIsTransparentBg(bg) {
+    if (bg == null) return true;
+    var s = String(bg).trim().toLowerCase();
+    if (!s || s === 'transparent' || s === 'none') return true;
+    var m = /^rgba?\(([^)]+)\)$/.exec(s);
+    if (m && m[1].split(',').length >= 4) {
+        var a = parseFloat(m[1].split(',')[3]);
+        if (!(a > 0)) return true;
+    }
+    return false;
+}
+
 function _stickyReadCellStyle(options, anchor) {
     var theme = options.theme || {};
     var base = theme.bodyStyle || theme.rowHeaderStyle || {};
@@ -1868,7 +1884,7 @@ function _stickyReadCellStyle(options, anchor) {
         fontSize: fs,
         lineHeight: lh,
         color: base.color || '#222222',
-        bgColor: base.bgColor || '#ffffff',
+        bgColor: _stickyIsTransparentBg(base.bgColor) ? '#ffffff' : base.bgColor,
         fontWeight: base.fontWeight || 'normal',
         textAlign: base.textAlign || 'left',
         padH: padH,
@@ -1890,7 +1906,7 @@ function _stickyReadCellStyle(options, anchor) {
                     var lh2 = Number(s.lineHeight);
                     if (lh2 > 0) st.lineHeight = Math.max(Math.floor(lh2), st.fontSize);
                     if (s.color != null) st.color = s.color;
-                    if (s.bgColor != null) st.bgColor = s.bgColor;
+                    if (s.bgColor != null) st.bgColor = _stickyIsTransparentBg(s.bgColor) ? st.bgColor : s.bgColor;
                     if (s.fontWeight != null) st.fontWeight = s.fontWeight;
                     if (s.textAlign != null) st.textAlign = s.textAlign;
                     if (Array.isArray(s.padding) && s.padding[1] != null) st.padH = s.padding[1];
@@ -2102,10 +2118,15 @@ function _stickyRebuild(options) {
     _stickyState.xScrollable = xScrollable;
     _stickyEnsureOverlay();
     if (!_stickyState.overlay) { _stickyState.candidates = []; return; }
+    var _sbBody = (options.theme && options.theme.bodyStyle) || {};
+    var _sbRH = (options.theme && options.theme.rowHeaderStyle) || {};
     console.log('[STICKY] rebuild candidates=' + candidates.length +
         ' frozenCols=' + frozenCols + ' frozenRows=' + frozenRows +
         ' xScrollable=' + xScrollable +
-        ' sample="' + (candidates[0] ? String(candidates[0].text).slice(0, 8) : '') + '"');
+        ' sample="' + (candidates[0] ? String(candidates[0].text).slice(0, 8) : '') + '"' +
+        ' body={fs:' + (_sbBody.fontSize != null ? _sbBody.fontSize : '-') + ',lh:' + (_sbBody.lineHeight != null ? _sbBody.lineHeight : '-') + ',bg:' + (_sbBody.bgColor != null ? _sbBody.bgColor : '-') + '}' +
+        ' rowHeader={fs:' + (_sbRH.fontSize != null ? _sbRH.fontSize : '-') + ',lh:' + (_sbRH.lineHeight != null ? _sbRH.lineHeight : '-') + ',bg:' + (_sbRH.bgColor != null ? _sbRH.bgColor : '-') + '}' +
+        ' st={fs:' + candidates[0].style.fontSize + ',lh:' + candidates[0].style.lineHeight + ',bg:' + candidates[0].style.bgColor + '}');
     _stickyState.running = true;
     _stickyState.rafId = requestAnimationFrame(_stickyLoop);
 }
