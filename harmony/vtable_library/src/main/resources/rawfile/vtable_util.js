@@ -1851,6 +1851,22 @@ var _STICKY_EDGE = 4;
  * (RN side keeps them identical so frozen columns don't change appearance)
  * overridden by the anchor cell's customCellStyleArrangement entry.
  */
+// cover 依靠不透明底色遮盖原生文字。主题/自定义样式里显式给透明背景
+// （'transparent'/'none'/alpha=0）时是真值，绕过了「|| '#ffffff'」兜底，
+// cover 变成全透明：原生文字露出来与 overlay 重绘文字叠成两份（缺陷
+// 71218366，新模板冒烟企业 L2-7 滑动后项目名称叠影）。这里统一判透。
+function _stickyIsTransparentBg(bg) {
+    if (bg == null) return true;
+    var s = String(bg).trim().toLowerCase();
+    if (!s || s === 'transparent' || s === 'none') return true;
+    var m = /^rgba?\(([^)]+)\)$/.exec(s);
+    if (m && m[1].split(',').length >= 4) {
+        var a = parseFloat(m[1].split(',')[3]);
+        if (!(a > 0)) return true;
+    }
+    return false;
+}
+
 function _stickyReadCellStyle(options, anchor) {
     var theme = options.theme || {};
     var base = theme.bodyStyle || theme.rowHeaderStyle || {};
@@ -1868,7 +1884,7 @@ function _stickyReadCellStyle(options, anchor) {
         fontSize: fs,
         lineHeight: lh,
         color: base.color || '#222222',
-        bgColor: base.bgColor || '#ffffff',
+        bgColor: _stickyIsTransparentBg(base.bgColor) ? '#ffffff' : base.bgColor,
         fontWeight: base.fontWeight || 'normal',
         textAlign: base.textAlign || 'left',
         padH: padH,
@@ -1890,7 +1906,7 @@ function _stickyReadCellStyle(options, anchor) {
                     var lh2 = Number(s.lineHeight);
                     if (lh2 > 0) st.lineHeight = Math.max(Math.floor(lh2), st.fontSize);
                     if (s.color != null) st.color = s.color;
-                    if (s.bgColor != null) st.bgColor = s.bgColor;
+                    if (s.bgColor != null) st.bgColor = _stickyIsTransparentBg(s.bgColor) ? st.bgColor : s.bgColor;
                     if (s.fontWeight != null) st.fontWeight = s.fontWeight;
                     if (s.textAlign != null) st.textAlign = s.textAlign;
                     if (Array.isArray(s.padding) && s.padding[1] != null) st.padH = s.padding[1];
@@ -2102,10 +2118,26 @@ function _stickyRebuild(options) {
     _stickyState.xScrollable = xScrollable;
     _stickyEnsureOverlay();
     if (!_stickyState.overlay) { _stickyState.candidates = []; return; }
+    var _sbBody = (options.theme && options.theme.bodyStyle) || {};
+    var _sbRH = (options.theme && options.theme.rowHeaderStyle) || {};
     console.log('[STICKY] rebuild candidates=' + candidates.length +
         ' frozenCols=' + frozenCols + ' frozenRows=' + frozenRows +
         ' xScrollable=' + xScrollable +
-        ' sample="' + (candidates[0] ? String(candidates[0].text).slice(0, 8) : '') + '"');
+        ' sample="' + (candidates[0] ? String(candidates[0].text).slice(0, 8) : '') + '"' +
+        ' body={fs:' + (_sbBody.fontSize != null ? _sbBody.fontSize : '-') + ',lh:' + (_sbBody.lineHeight != null ? _sbBody.lineHeight : '-') + ',bg:' + (_sbBody.bgColor != null ? _sbBody.bgColor : '-') + '}' +
+        ' rowHeader={fs:' + (_sbRH.fontSize != null ? _sbRH.fontSize : '-') + ',lh:' + (_sbRH.lineHeight != null ? _sbRH.lineHeight : '-') + ',bg:' + (_sbRH.bgColor != null ? _sbRH.bgColor : '-') + '}' +
+        ' st={fs:' + candidates[0].style.fontSize + ',lh:' + candidates[0].style.lineHeight + ',bg:' + candidates[0].style.bgColor + '}');
+    // 缺陷 71218366 诊断：打印候选 range 与行高快照——若相邻合并格 range 重叠
+    // （converter 生成错乱），canvas 与 overlay 会把两格文字画进同一区域。
+    var _mm = [];
+    for (var _mi = 0; _mi < candidates.length && _mi < 12; _mi++) {
+        _mm.push('r' + candidates[_mi].sr + '-' + candidates[_mi].er +
+            ' top=' + Math.round(candidates[_mi].cellTopInContent) +
+            ' h=' + Math.round(candidates[_mi].cellHeight) +
+            ' "' + String(candidates[_mi].text).slice(0, 6) + '"');
+    }
+    console.log('[STICKY] merge ranges: ' + _mm.join(' | ') + ' rowHeights[0..9]=' +
+        JSON.stringify((options.rowHeights || []).slice(0, 10)));
     _stickyState.running = true;
     _stickyState.rafId = requestAnimationFrame(_stickyLoop);
 }
@@ -2163,16 +2195,21 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
         }
         // 首次显示前测量文字块高度（line-height 与 VTable 原生行高一致，
         // 见 _stickyReadCellStyle）。
-        // xScrollable 时格宽可能被视口裁剪，交集宽变化须重测（换行数会变）。
         var visXLeft = Math.max(cellLeftView, 0);
         var visXRight = Math.min(cellLeftView + cellW, viewW);
         var visXW = visXRight - visXLeft;
-        if (!els.textH || els.measuredW == null || Math.abs(els.measuredW - visXW) > 0.5) {
+        // xScrollable（可横向滚动）时文字按格子自身宽度排版并随 scrollLeft
+        // 平移（对齐 iOS/Android：原生文字按列宽换行后跟格滚动，滑动过程中
+        // 不重新排版）。此前按「格与视口的横向交集宽」测量排版：横向滑动中
+        // 交集每帧变窄，触发逐帧重测——维度长文字被排成竖排断行，且 overlay
+        // 文字钉在视口左缘与相邻列内容重叠（缺陷 71325712）。
+        var layoutW = _stickyState.xScrollable ? cand.cellWidth : visXW;
+        if (!els.textH || els.measuredW == null || Math.abs(els.measuredW - layoutW) > 0.5) {
             var te = els.text;
             te.style.display = 'block';
             te.style.top = '-9999px';
-            te.style.left = visXLeft + 'px';
-            te.style.width = visXW + 'px';
+            te.style.left = cellLeftView + 'px';
+            te.style.width = layoutW + 'px';
             // 有 icon 时文字让出左侧 icon 位（对齐原生 iconTextMaxW = maxLineWidth - iW - iPad），
             // 换行数/块高测量才会与最终布局一致。
             te.style.padding = (cand.icon && st.textAlign === 'left')
@@ -2186,7 +2223,7 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
             te.style.textAlign = st.textAlign;
             te.textContent = cand.text;
             els.textH = te.offsetHeight;
-            els.measuredW = visXW;
+            els.measuredW = layoutW;
             te.style.display = 'none';
         }
         // 用户期望（对齐 iOS/Android 视觉）：维度文字始终垂直居中于
@@ -2197,29 +2234,14 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
         var visTop = Math.max(cellTopView, viewTop);
         var visBottom = Math.min(cellBottomView, viewBottom);
         var centerY = (visTop + visBottom) / 2;
-        // 原文字位置（整格垂直居中）。
-        var origCenterY = (cellTopView + cellBottomView) / 2;
-        // 原生文字块与 body 视口的可见高度。交给原生渲染的判据是"原生文字
-        // 自身大部分在视口内且位置已接近期望位置"——格部分滚出时原生块
-        // （在整格中心）可能已整体滚出视口（尤其高于一屏的合并大格），
-        // 此时 handoff 会丢文字（既不在原生位置可见、overlay 又被隐藏）。
-        // 交集高度不足也不再 handoff，统一走 overlay 并把文字 clamp 进
-        // 视口（溢出部分被 overlay 的 overflow:hidden 裁掉，不丢字）。
-        var origTop = origCenterY - els.textH / 2;
-        var origBottom = origCenterY + els.textH / 2;
-        var origVisible = Math.min(origBottom, viewBottom) - Math.max(origTop, viewTop);
-        if (origVisible > els.textH * 0.6 &&
-            Math.abs(origCenterY - centerY) < els.textH / 2 + 4) {
-            // 原生文字大部分可见且已在期望位置附近 → 交给 VTable 原生渲染。
-            els.cover.style.display = 'none';
-            els.text.style.display = 'none';
-            if (els.icon) els.icon.style.display = 'none';
-            if (els.shown !== 0) {
-                els.shown = 0;
-                console.log('[STICKY] handoff "' + String(cand.text).slice(0, 8) + '" st=' + Math.round(scrollTop) + ' textH=' + els.textH + ' gap=' + Math.round(Math.abs(origCenterY - centerY)) + ' origVis=' + Math.round(origVisible));
-            }
-            continue;
-        }
+        // 缺陷 71218366：移除 handoff（原生渲染接管）分支。其隐含前提
+        // 「VTable 原生 merge 绘制位置正确」被实测证伪——新模板（冒烟30_copy）
+        // L2-7 的相邻维度合并格，canvas 会把下一个合并格文字画进上一个格的
+        // 交集区域（偏移 ≈ 一个格高；merge 数据、行高快照与 API 几何均验证
+        // 正确，见 [STICKY] merge ranges 日志）。handoff 隐藏 cover 后错位
+        // 文字裸露，与上一格文字叠成两份。sticky overlay 的 cover 按正确几何
+        // 盖交集（连错位内容一起盖住）、text 按正确几何重绘，是唯一可靠路径，
+        // sticky 候选一律走 overlay 接管，不再交还原生。
         // 遮盖整个"合并格与 body 视口的可见交集"：x 方向按交集裁剪后外扩
         // 2px（xScrollable 时格可能被横向滚出部分，斜体/粗体字形边缘可能
         // 超出行框），外扩后 clamp 到 [0, viewW] 防越出 overlay；y 方向不按
@@ -2245,8 +2267,8 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
             els.cover.style.display = 'none';
         }
         els.text.style.display = 'block';
-        els.text.style.left = visXLeft + 'px';
-        els.text.style.width = visXW + 'px';
+        els.text.style.left = cellLeftView + 'px';
+        els.text.style.width = layoutW + 'px';
         // 文字中心对齐交集中心；交集高度不足（格只剩一小条可见）时整体
         // clamp 进 body 视口，溢出部分由 overlay 的 overflow:hidden 裁掉。
         var textTop = centerY - els.textH / 2;
@@ -2276,7 +2298,7 @@ function _stickyApply(scrollTop, scrollLeft, viewH, viewW) {
                 }
                 if (els.iconSrc) {
                     els.icon.style.display = 'block';
-                    els.icon.style.left = (visXLeft + st.padH) + 'px';
+                    els.icon.style.left = (cellLeftView + st.padH) + 'px';
                     els.icon.style.top = (textTop + (els.textH - _icH) / 2) + 'px';
                     els.icon.style.width = _icW + 'px';
                     els.icon.style.height = _icH + 'px';
