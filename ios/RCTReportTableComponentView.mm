@@ -102,18 +102,18 @@ using namespace facebook::react;
     }
 
     // ---- minWidth ----
-    if (!oldReportTableProps || newProps.minWidth != oldReportTableProps->minWidth) {
-        [_viewModel setMinWidth:newProps.minWidth];
+    if (!oldReportTableProps || newProps.cellMinWidth != oldReportTableProps->cellMinWidth) {
+        [_viewModel setMinWidth:newProps.cellMinWidth];
     }
 
     // ---- maxWidth ----
-    if (!oldReportTableProps || newProps.maxWidth != oldReportTableProps->maxWidth) {
-        [_viewModel setMaxWidth:newProps.maxWidth];
+    if (!oldReportTableProps || newProps.cellMaxWidth != oldReportTableProps->cellMaxWidth) {
+        [_viewModel setMaxWidth:newProps.cellMaxWidth];
     }
 
     // ---- minHeight ----
-    if (!oldReportTableProps || newProps.minHeight != oldReportTableProps->minHeight) {
-        [_viewModel setMinHeight:newProps.minHeight];
+    if (!oldReportTableProps || newProps.cellMinHeight != oldReportTableProps->cellMinHeight) {
+        [_viewModel setMinHeight:newProps.cellMinHeight];
     }
 
     // ---- frozenColumns ----
